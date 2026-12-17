@@ -19,7 +19,7 @@ A text-to-speech web app. Users sign in with Google, type text, choose a voice a
 - Interface in 14 languages, including right-to-left Arabic text. Labels without a translation fall back to English.
 - Google sign-in. The API checks the ID token and its audience on every request.
 - Private history per user: replay, reuse the text, delete one item or clear all.
-- Free trial, plans and checkout. The plan is activated by a webhook whose HMAC signature is verified, and buying again extends the current plan.
+- Free trial, plans and checkout. The plan is activated by a webhook whose HMAC signature is verified. Each payment counts once, however many events arrive, and buying again extends the current plan.
 - Admin page with users, requests, characters and estimated speech cost.
 
 ## How a request works
@@ -49,7 +49,15 @@ cd backend && dotnet run --launch-profile http   # http://localhost:5212, Swagge
 cd frontend && npm ci && npm start               # http://localhost:4200
 ```
 
-The Supabase project needs the tables `user_profiles`, `tts_history`, `tts_usage`, `user_subscriptions` (unique on `user_id`) and `payment_transactions`. Their columns are the record types at the end of `backend/Infrastructure/Persistence/SupabaseDataStore.cs`.
+The Supabase project needs the tables `user_profiles`, `tts_history`, `tts_usage`, `user_subscriptions` (unique on `user_id`) and `payment_transactions` (primary key `id`). Their columns are the record types at the end of `backend/Infrastructure/Persistence/SupabaseDataStore.cs`.
+
+## Tests
+
+```bash
+dotnet test tests/TtsApi.Tests
+```
+
+They run the real service code against in-memory stand-ins for Supabase, Google and Azure Speech, and cover webhooks, request validation and admin access.
 
 ## Deployment
 
@@ -62,5 +70,5 @@ Both pipelines run by hand only.
 
 ## Known limits
 
-- There are no automated tests yet.
+- The web app has no automated tests yet.
 - Audio is stored in Postgres as Base64, which suits short clips only.

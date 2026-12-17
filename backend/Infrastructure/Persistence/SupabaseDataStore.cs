@@ -191,6 +191,23 @@ public sealed class SupabaseDataStore(string baseUrl, string serviceRoleKey, Htt
         return response?.IsSuccessStatusCode == true;
     }
 
+    /// <summary>The status of a stored payment, empty when there is none, or null when the read failed.</summary>
+    public async Task<string?> GetPaymentStatusAsync(Guid id)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"payment_transactions?id=eq.{id}&select=status&limit=1");
+        if (response?.IsSuccessStatusCode != true)
+            return null;
+
+        var rows = await ReadArrayAsync<SupabasePaymentStatusRow>(response);
+        return rows.FirstOrDefault()?.Status ?? string.Empty;
+    }
+
+    public async Task<bool> CompletePaymentAsync(Guid id)
+    {
+        using var response = await SendAsync(HttpMethod.Patch, $"payment_transactions?id=eq.{id}", new SupabasePaymentStatusRow("completed"), "return=minimal");
+        return response?.IsSuccessStatusCode == true;
+    }
+
     private async Task<HttpResponseMessage?> SendAsync(HttpMethod method, string relativePathAndQuery, object? payload = null, string? prefer = null)
     {
         using var request = new HttpRequestMessage(method, $"{_baseUrl}/rest/v1/{relativePathAndQuery}");
@@ -262,6 +279,9 @@ internal record SupabaseUserSubscriptionRow(
     [property: JsonPropertyName("starts_at")] DateTimeOffset StartsAt,
     [property: JsonPropertyName("expires_at")] DateTimeOffset ExpiresAt,
     [property: JsonPropertyName("created_at")] DateTimeOffset CreatedAt);
+
+internal record SupabasePaymentStatusRow(
+    [property: JsonPropertyName("status")] string Status);
 
 internal record SupabasePaymentTransactionRow(
     [property: JsonPropertyName("id")] Guid Id,

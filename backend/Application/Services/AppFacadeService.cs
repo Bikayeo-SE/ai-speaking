@@ -2,15 +2,17 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TtsApi.Domain.Models;
 using TtsApi.Infrastructure.Persistence;
 
 namespace TtsApi.Application.Services;
 
-public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFactory httpFactory)
+public sealed partial class AppFacadeService(IConfiguration configuration, IHttpClientFactory httpFactory)
 {
     private const int FreeTrialRequestLimit = 5;
+    private static readonly HashSet<string> AllowedRates = ["x-slow", "slow", "medium", "fast", "x-fast"];
     private readonly IHttpClientFactory _httpFactory = httpFactory;
     private readonly string _googleAuthClientId = ResolveOptionalSetting(configuration, "GOOGLE_AUTH_CLIENT_ID", "GoogleAuth:ClientId") ?? string.Empty;
     private readonly string _azureSpeechKey = ResolveRequiredSetting(configuration, "AZURE_SPEECH_KEY", "AzureSpeech:Key");
@@ -109,27 +111,36 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
 
     public async Task<IResult> HandleLemonSqueezyWebhookAsync(string signature, string rawBody)
     {
+        // Lemon Squeezy sends an event again unless the answer is exactly 200.
         if (!_lemonSettings.IsWebhookConfigured)
-            return Results.NoContent();
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
         if (!VerifyLemonSqueezySignature(signature, rawBody, _lemonSettings.WebhookSecret))
-            return Results.NoContent();
+            return Results.StatusCode(StatusCodes.Status401Unauthorized);
 
         using var json = JsonDocument.Parse(rawBody);
         var root = json.RootElement;
         var eventName = TryGetString(root, "meta", "event_name");
-        if (string.IsNullOrWhiteSpace(eventName))
-            return Results.NoContent();
+        var objectId = TryGetString(root, "data", "id");
+        if (string.IsNullOrWhiteSpace(objectId))
+            return Results.Ok();
 
-        if (eventName is not ("order_created" or "subscription_created" or "subscription_payment_success"))
-            return Results.NoContent();
+        // One purchase sends several events. The order stands for the first payment and a renewal invoice for each
+        // later one, so subscription_created and the initial invoice are ignored.
+        string paymentKey;
+        if (eventName == "order_created")
+            paymentKey = $"order:{objectId}";
+        else if (eventName == "subscription_payment_success" && TryGetString(root, "data", "attributes", "billing_reason") == "renewal")
+            paymentKey = $"invoice:{objectId}";
+        else
+            return Results.Ok();
 
         var userId = TryGetString(root, "meta", "custom_data", "user_id");
         userId = string.IsNullOrWhiteSpace(userId) ? TryGetString(root, "meta", "custom_data", "userId") : userId;
         userId = string.IsNullOrWhiteSpace(userId) ? TryGetString(root, "data", "attributes", "custom_data", "user_id") : userId;
         userId = string.IsNullOrWhiteSpace(userId) ? TryGetString(root, "data", "attributes", "custom_data", "userId") : userId;
         if (string.IsNullOrWhiteSpace(userId))
-            return Results.NoContent();
+            return Results.Ok();
 
         var planId = TryGetString(root, "meta", "custom_data", "plan_id");
         planId = string.IsNullOrWhiteSpace(planId) ? TryGetString(root, "meta", "custom_data", "planId") : planId;
@@ -142,11 +153,12 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
             planId = ResolvePlanIdFromVariantId(variantId);
         }
 
-        if (string.IsNullOrWhiteSpace(planId))
-            return Results.NoContent();
+        if (string.IsNullOrWhiteSpace(planId) || !_subscriptionPlans.TryGetValue(planId, out var plan))
+            return Results.Ok();
 
-        await ActivateSubscriptionAsync(userId, planId, "lemon_squeezy", "global");
-        return Results.NoContent();
+        return await ActivateSubscriptionAsync(paymentKey, userId, plan, "lemon_squeezy", "global")
+            ? Results.Ok()
+            : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     public async Task<IResult> GenerateTtsAsync(HttpContext httpContext, TtsRequest request)
@@ -157,6 +169,14 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
 
         if (string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > 5000)
             return Results.BadRequest(new { message = "Text is required and must be <= 5000 characters." });
+
+        // Both values go into the SSML as they are, so only known forms are accepted.
+        var voice = string.IsNullOrWhiteSpace(request.Voice) ? "en-US-JennyNeural" : request.Voice;
+        var rate = string.IsNullOrWhiteSpace(request.Rate) ? "medium" : request.Rate;
+        var voiceMatch = VoiceName().Match(voice);
+        if (!voiceMatch.Success || !AllowedRates.Contains(rate))
+            return Results.BadRequest(new { message = "Unknown voice or speed." });
+        var lang = voiceMatch.Groups["lang"].Value;
 
         var now = DateTimeOffset.UtcNow;
         var supabaseStore = CreateSupabaseStore();
@@ -179,9 +199,6 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
             }
         }
 
-        var voice = string.IsNullOrWhiteSpace(request.Voice) ? "en-US-JennyNeural" : request.Voice;
-        var rate = string.IsNullOrWhiteSpace(request.Rate) ? "medium" : request.Rate;
-        var lang = voice[..5];
         var escapedText = System.Security.SecurityElement.Escape(request.Text);
         var ssml = $"""
             <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{lang}">
@@ -377,25 +394,41 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
         return Results.Ok(new SubscriptionCheckoutResponse("Redirecting to Lemon Squeezy payment page.", null, checkoutUrl, "pending"));
     }
 
-    private async Task<bool> ActivateSubscriptionAsync(string userId, string planId, string paymentMethod, string market)
+    /// <summary>
+    /// Adds the plan once per payment, however often the event arrives. The payment id is derived from the payment, so
+    /// a repeated event finds the first one, and an attempt that stopped half-way ("pending") is finished by the retry.
+    /// </summary>
+    private async Task<bool> ActivateSubscriptionAsync(string paymentKey, string userId, SubscriptionPlanDefinition plan, string paymentMethod, string market)
     {
-        if (!_subscriptionPlans.TryGetValue(planId, out var plan))
-            return false;
-
         var now = DateTimeOffset.UtcNow;
+        var paymentId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"lemon_squeezy:{paymentKey}")).AsSpan(0, 16));
         var supabaseStore = CreateSupabaseStore();
+
+        var status = await supabaseStore.GetPaymentStatusAsync(paymentId);
+        if (status is null)
+            return false;
+        if (status == "completed")
+            return true;
+        if (status.Length == 0)
+        {
+            var transaction = new PaymentTransaction(paymentId, userId, plan.Id, paymentMethod, market, plan.PriceUsd, "usd", "pending", now);
+            if (!await supabaseStore.AddPaymentTransactionAsync(transaction))
+                return false;
+        }
+
         var latestSubscription = await supabaseStore.GetLatestUserSubscriptionAsync(userId);
+        if (latestSubscription?.Id == paymentId)
+            return await supabaseStore.CompletePaymentAsync(paymentId);
+
         var startsAt = latestSubscription is not null && latestSubscription.ExpiresAt > now
             ? latestSubscription.ExpiresAt
             : now;
         var expiresAt = startsAt.AddDays(plan.DurationDays);
 
-        var subscription = new UserSubscription(Guid.NewGuid(), userId, plan.Id, paymentMethod, market, "active", startsAt, expiresAt, now);
-        var transaction = new PaymentTransaction(Guid.NewGuid(), userId, plan.Id, paymentMethod, market, plan.PriceUsd, "usd", "completed", now);
+        var subscription = new UserSubscription(paymentId, userId, plan.Id, paymentMethod, market, "active", startsAt, expiresAt, now);
 
-        var subscriptionSaved = await supabaseStore.UpsertUserSubscriptionAsync(subscription);
-        var paymentSaved = await supabaseStore.AddPaymentTransactionAsync(transaction);
-        return subscriptionSaved && paymentSaved;
+        return await supabaseStore.UpsertUserSubscriptionAsync(subscription)
+            && await supabaseStore.CompletePaymentAsync(paymentId);
     }
 
     private string ResolveVariantId(string planId)
@@ -445,7 +478,8 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
             return false;
 
         var expected = ComputeHmacSha256(rawBody, secret);
-        return string.Equals(expected, signature.Trim(), StringComparison.OrdinalIgnoreCase);
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(signature.Trim().ToLowerInvariant()));
     }
 
     private async Task<AuthenticatedUser?> ResolveGoogleUserAsync(HttpContext context, string expectedAudience)
@@ -587,6 +621,9 @@ public sealed class AppFacadeService(IConfiguration configuration, IHttpClientFa
         var returnUrl = ResolveOptionalSetting(config, "LEMON_SQUEEZY_RETURN_URL", "LemonSqueezy:ReturnUrl") ?? string.Empty;
         return new LemonSettings(apiBaseUrl.Trim(), apiKey.Trim(), storeId.Trim(), variantDay1.Trim(), variantDay7.Trim(), variantMonth1.Trim(), webhookSecret.Trim(), returnUrl.Trim());
     }
+
+    [GeneratedRegex(@"\A(?<lang>[a-z]{2,3}-[A-Z]{2})-[A-Za-z]+Neural\z")]
+    private static partial Regex VoiceName();
 
     private static string ComputeHmacSha256(string data, string key)
     {
