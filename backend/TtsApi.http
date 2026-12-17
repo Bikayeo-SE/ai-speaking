@@ -1,0 +1,9 @@
+@TtsApi_HostAddress = http://localhost:5212
+
+GET {{TtsApi_HostAddress}}/api/auth/google-client-id
+
+###
+
+GET {{TtsApi_HostAddress}}/api/subscription/options
+
+###

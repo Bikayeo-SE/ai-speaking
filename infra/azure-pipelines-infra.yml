@@ -1,0 +1,63 @@
+trigger: none
+
+variables:
+- group: vg-tts-secrets
+- name: azureSubscription
+  value: sc-tts-prod
+- name: location
+  value: southeastasia
+- name: staticWebAppLocation
+  value: eastasia
+- name: resourceGroupName
+  value: rg-tts-app
+- name: appName
+  value: tts-api-app
+- name: staticWebAppName
+  value: tts-web-app
+- name: speechAccountName
+  value: tts-speech
+- name: skuName
+  value: B1
+- name: supabaseProjectId
+  value: your-project-ref
+- name: supabaseStorageBucket
+  value: tts-audio
+
+stages:
+- stage: Provision
+  jobs:
+  - job: DeployInfra
+    pool:
+      vmImage: ubuntu-latest
+    steps:
+    - task: AzureCLI@2
+      inputs:
+        azureSubscription: $(azureSubscription)
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+          : "${SUPABASE_SERVICE_ROLE_KEY:?supabaseServiceRoleKey variable is required}"
+          : "${SUPABASE_ANON_KEY:?supabaseAnonKey variable is required}"
+          : "${SUPABASE_JWT_SECRET:?supabaseJwtSecret variable is required}"
+          az provider register --namespace Microsoft.CognitiveServices --wait
+          az provider register --namespace Microsoft.Web --wait
+          az deployment sub create \
+            --location $(location) \
+            --template-file infra/main.bicep \
+            --parameters location=$(location) \
+                         staticWebAppLocation=$(staticWebAppLocation) \
+                         resourceGroupName=$(resourceGroupName) \
+                         appName=$(appName) \
+                         staticWebAppName=$(staticWebAppName) \
+                         speechAccountName=$(speechAccountName) \
+                         skuName=$(skuName) \
+                         supabaseProjectId=$(supabaseProjectId) \
+                         supabaseStorageBucket=$(supabaseStorageBucket) \
+                         supabaseServiceRoleKey="$SUPABASE_SERVICE_ROLE_KEY" \
+                         supabaseAnonKey="$SUPABASE_ANON_KEY" \
+                         supabaseJwtSecret="$SUPABASE_JWT_SECRET"
+      env:
+        SUPABASE_SERVICE_ROLE_KEY: $(supabaseServiceRoleKey)
+        SUPABASE_ANON_KEY: $(supabaseAnonKey)
+        SUPABASE_JWT_SECRET: $(supabaseJwtSecret)

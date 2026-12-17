@@ -1,0 +1,349 @@
+<div class="page">
+  <header class="header">
+    <div class="header-top">
+      <div class="brand">
+        <div class="logo">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" y1="19" x2="12" y2="23" />
+            <line x1="8" y1="23" x2="16" y2="23" />
+          </svg>
+        </div>
+        <div>
+          <h1>{{ t('appTitle') }}</h1>
+          <p class="subtitle">{{ t('appSubtitle') }}</p>
+        </div>
+      </div>
+
+      <div class="auth-top">
+        <div class="auth-user" *ngIf="isAuthenticated() && currentUser() as user">
+          <div class="auth-user-info">
+            <img *ngIf="user.picture" [src]="user.picture" [alt]="user.name">
+            <div>
+              <p class="auth-user-name">{{ user.name }}</p>
+              <p class="auth-user-email">{{ user.email }}</p>
+            </div>
+          </div>
+          <div class="auth-user-actions">
+            <select class="ui-language-select" [value]="uiLocale()" (change)="onUiLocaleChange($any($event.target).value)">
+              <option *ngFor="let item of uiLocales" [value]="item.code">{{ item.flag }} {{ item.label }}</option>
+            </select>
+            <button class="btn-signout" type="button" (click)="signOut()">{{ t('signOut') }}</button>
+          </div>
+        </div>
+        <div class="auth-guest" *ngIf="!isAuthenticated()">
+          <select class="ui-language-select" [value]="uiLocale()" (change)="onUiLocaleChange($any($event.target).value)">
+            <option *ngFor="let item of uiLocales" [value]="item.code">{{ item.flag }} {{ item.label }}</option>
+          </select>
+          <div class="auth-button" #googleButtonContainer></div>
+        </div>
+      </div>
+    </div>
+
+    <p class="auth-status" *ngIf="authLoading()">{{ t('loadingSignIn') }}</p>
+    <p class="auth-status auth-status--error" *ngIf="authError()">{{ authError() }}</p>
+  </header>
+
+  <main>
+    <section class="mode-switch" *ngIf="isAuthenticated()">
+      <button type="button" [class.active]="isTtsView()" (click)="switchView('tts')">{{ t('navTts') }}</button>
+      <button type="button" [class.active]="isSubscriptionView()" (click)="switchView('subscription')">{{ t('navSubscription') }}</button>
+      <button type="button" *ngIf="canAccessAdmin()" [class.active]="isAdminView()" (click)="switchView('admin')">{{ t('navAdmin') }}</button>
+    </section>
+
+    <section class="card intro-card" *ngIf="!isAuthenticated()">
+      <h2 class="section-title">{{ t('welcomeTitle') }}</h2>
+      <p class="intro-copy">{{ t('welcomeCopy') }}</p>
+      <p class="intro-note">{{ t('freeRequestsPromo') }}</p>
+      <div class="intro-grid">
+        <article>
+          <h3>{{ t('featureLangTitle') }}</h3>
+          <p>{{ t('featureLangCopy') }}</p>
+        </article>
+        <article>
+          <h3>{{ t('featureFastTitle') }}</h3>
+          <p>{{ t('featureFastCopy') }}</p>
+        </article>
+        <article>
+          <h3>{{ t('featureHistoryTitle') }}</h3>
+          <p>{{ t('featureHistoryCopy') }}</p>
+        </article>
+      </div>
+      <p class="intro-note">{{ t('introNote') }}</p>
+    </section>
+
+    <section class="card subscription-card" *ngIf="isAuthenticated() && isSubscriptionView()">
+      <div class="subscription-head">
+        <div>
+          <h2 class="section-title">{{ t('subscriptionTitle') }}</h2>
+          <p class="subscription-subtitle">{{ t('subscriptionSubtitle') }}</p>
+        </div>
+      </div>
+
+      <div class="subscription-current">
+        <p *ngIf="subscriptionStatus() as current">
+          {{ current.planName }} • {{ t('subscriptionValidUntil') }}: {{ current.expiresAt | date:'medium' }}
+        </p>
+        <p *ngIf="!subscriptionStatus()">{{ t('subscriptionNoActive') }}</p>
+        <p *ngIf="hasFreeRequests()">{{ freeRequestsRemainingText() }}</p>
+      </div>
+      <p class="auth-status" *ngIf="subscriptionNotice()" [class.auth-status--success]="subscriptionNoticeType() === 'success'">
+        {{ subscriptionNotice() }}
+      </p>
+
+      <p class="subscription-note">{{ t('subscriptionSelectTitle') }}</p>
+      <p class="auth-status auth-status--error" *ngIf="subscriptionError()">{{ subscriptionError() }}</p>
+      <p class="history-loading" *ngIf="subscriptionLoading()">{{ t('loadingSignIn') }}</p>
+
+      <div class="subscription-plan-grid" *ngIf="subscriptionPlans().length">
+        <article
+          *ngFor="let plan of subscriptionPlans()"
+          (click)="selectSubscriptionPlan(plan)"
+          [style.cursor]="'pointer'"
+          [style.border-color]="selectedPlan()?.id === plan.id ? 'var(--color-primary)' : 'var(--color-border)'"
+          [style.box-shadow]="selectedPlan()?.id === plan.id ? '0 0 0 2px var(--color-primary-light)' : 'none'"
+        >
+          <h3>{{ planLabel(plan.id) }}</h3>
+          <p class="subscription-price">{{ plan.priceUsd | currency:'USD':'symbol':'1.2-2' }}</p>
+        </article>
+      </div>
+
+      <div class="subscription-payment">
+        <h3 class="section-title">{{ t('subscriptionPaymentTitle') }}</h3>
+        <p class="subscription-selected-plan">
+          {{ t('subscriptionSelectedPlan') }}:
+          <ng-container *ngIf="selectedPlan() as plan">
+            {{ planLabel(plan.id) }} • {{ plan.priceUsd | currency:'USD':'symbol':'1.2-2' }}
+          </ng-container>
+          <ng-container *ngIf="!selectedPlan()">{{ t('subscriptionSelectPlanFirst') }}</ng-container>
+        </p>
+
+        <div class="subscription-controls">
+          <label class="field field--small">
+            <span class="label">{{ t('paymentMethod') }}</span>
+            <select [value]="selectedPaymentMethod()" (change)="onPaymentMethodChange($any($event.target).value)">
+              <option *ngFor="let method of availablePaymentMethods()" [value]="method">
+                {{ t('paymentLemonSqueezy') }}
+              </option>
+            </select>
+          </label>
+        </div>
+
+        <div class="subscription-payment-actions" style="display:flex;justify-content:flex-end">
+          <button
+            type="button"
+            class="btn-clear"
+            style="background:var(--color-primary);color:#fff;border-color:var(--color-primary)"
+            (click)="checkoutSubscription()"
+            [disabled]="checkoutLoading() || !selectedPlan()"
+          >
+            {{ checkoutLoading() ? t('checkoutProcessing') : t('buyNow') }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <form class="card" [formGroup]="form" (ngSubmit)="onSubmit()" *ngIf="isAuthenticated() && isTtsView()">
+      <div class="form-row">
+        <label class="field">
+          <span class="label">{{ t('language') }}</span>
+          <select formControlName="language" (change)="onLanguageChange()">
+            <option *ngFor="let lang of languages" [value]="lang.code">{{ lang.name }}</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="label">{{ t('voice') }}</span>
+          <select formControlName="voice">
+            <option *ngFor="let voice of availableVoices()" [value]="voice.id">
+              {{ voice.name }} ({{ voice.gender }})
+            </option>
+          </select>
+        </label>
+
+        <label class="field field--small">
+          <span class="label">{{ t('speed') }}</span>
+          <select formControlName="rate">
+            <option *ngFor="let r of rates" [value]="r.value">{{ t(r.labelKey) }}</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="field">
+        <span class="label">{{ t('text') }}</span>
+        <textarea
+          formControlName="text"
+          rows="8"
+          [placeholder]="t('textPlaceholder')"
+        ></textarea>
+        <span class="char-count" [class.over]="textLength > maxLength">
+          {{ textLength | number }} / {{ maxLength | number }}
+        </span>
+      </label>
+
+      <button class="btn-generate" type="submit" [disabled]="loading() || form.invalid || !canGenerateAudio()">
+        <span *ngIf="!loading()">{{ t('generateAudio') }}</span>
+        <span *ngIf="loading()" class="loading-content">
+          <span class="spinner"></span>
+          {{ t('generating') }}
+        </span>
+      </button>
+      <p class="auth-status" *ngIf="hasFreeRequests()">{{ freeRequestsRemainingText() }}</p>
+      <p class="auth-status auth-status--error" *ngIf="isGenerationLocked()">{{ t('freeRequestsDepleted') }}</p>
+      <button type="button" class="btn-clear" *ngIf="!hasActiveSubscription()" (click)="startSubscriptionRegistration()">
+        {{ t('registerSubscription') }}
+      </button>
+    </form>
+
+    <section class="card error-card" *ngIf="isTtsView() && errorMessage()">
+      <div class="error-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="15" y1="9" x2="9" y2="15" />
+          <line x1="9" y1="9" x2="15" y2="15" />
+        </svg>
+      </div>
+      <p>{{ errorMessage() }}</p>
+    </section>
+
+    <section class="card audio-card" *ngIf="isTtsView() && audioUrl()">
+      <h2 class="section-title">{{ t('yourAudio') }}</h2>
+      <audio controls [src]="audioUrl()"></audio>
+      <button class="btn-download" (click)="downloadAudio()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+        {{ t('downloadMp3') }}
+      </button>
+    </section>
+
+    <section class="card history-card" *ngIf="isAuthenticated() && isTtsView()">
+      <div class="history-head">
+        <h2 class="section-title">{{ t('history') }}</h2>
+        <button class="btn-clear" type="button" (click)="clearHistory()" [disabled]="!historyItems().length">
+          {{ t('clearAll') }}
+        </button>
+      </div>
+
+      <p class="history-loading" *ngIf="historyLoading()">{{ t('loadingHistory') }}</p>
+      <p class="history-empty" *ngIf="!historyLoading() && !historyItems().length">
+        {{ t('noHistory') }}
+      </p>
+
+      <ul class="history-list" *ngIf="historyItems().length">
+        <li class="history-item" *ngFor="let item of historyItems()">
+          <p class="history-text">{{ item.text }}</p>
+          <p class="history-meta">
+            {{ item.voice }} • {{ item.rate }} • {{ item.createdAt | date:'medium' }}
+          </p>
+          <div class="history-actions">
+            <button type="button" (click)="playHistory(item)">{{ t('play') }}</button>
+            <button type="button" (click)="useHistoryText(item)">{{ t('useText') }}</button>
+            <button type="button" class="danger" (click)="deleteHistory(item)">{{ t('delete') }}</button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="card admin-card" *ngIf="isAuthenticated() && canAccessAdmin() && isAdminView()">
+      <div class="admin-head">
+        <div>
+          <h2 class="section-title">{{ t('adminTitle') }}</h2>
+          <p class="admin-subtitle">{{ t('adminSubtitle') }}</p>
+        </div>
+        <button class="btn-clear" type="button" (click)="refreshAdminOverview()" [disabled]="adminLoading()">
+          {{ t('adminRefresh') }}
+        </button>
+      </div>
+
+      <p class="history-loading" *ngIf="adminLoading()">{{ t('adminLoading') }}</p>
+      <p class="auth-status auth-status--error" *ngIf="adminError()">{{ adminError() }}</p>
+
+      <div class="admin-summary-grid" *ngIf="!adminLoading() && adminSummary() as summary">
+        <article>
+          <h3>{{ t('adminTotalUsers') }}</h3>
+          <p>{{ summary.totalUsers | number }}</p>
+        </article>
+        <article>
+          <h3>{{ t('adminTotalRequests') }}</h3>
+          <p>{{ summary.totalRequests | number }}</p>
+        </article>
+        <article>
+          <h3>{{ t('adminTotalCharacters') }}</h3>
+          <p>{{ summary.totalCharacters | number }}</p>
+        </article>
+        <article>
+          <h3>{{ t('adminTotalCost') }}</h3>
+          <p>{{ summary.totalEstimatedCostUsd | currency:'USD':'symbol':'1.2-6' }}</p>
+        </article>
+        <article>
+          <h3>{{ t('adminLastRequest') }}</h3>
+          <p>{{ summary.lastRequestAt ? (summary.lastRequestAt | date:'medium') : t('adminNever') }}</p>
+        </article>
+      </div>
+
+      <div class="admin-block">
+        <h3 class="section-title">{{ t('adminUsers') }}</h3>
+        <p class="history-empty" *ngIf="!adminLoading() && !adminUsers().length">{{ t('adminNoUsers') }}</p>
+        <div class="admin-table-wrap" *ngIf="adminUsers().length">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('adminUserName') }}</th>
+                <th>{{ t('adminUserEmail') }}</th>
+                <th>{{ t('adminUserRequests') }}</th>
+                <th>{{ t('adminUserCharacters') }}</th>
+                <th>{{ t('adminUserCost') }}</th>
+                <th>{{ t('adminUserLastUsed') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let user of adminUsers()">
+                <td>{{ user.name || user.userId }}</td>
+                <td>{{ user.email || '—' }}</td>
+                <td>{{ user.totalRequests | number }}</td>
+                <td>{{ user.totalCharacters | number }}</td>
+                <td>{{ user.totalEstimatedCostUsd | currency:'USD':'symbol':'1.2-6' }}</td>
+                <td>{{ user.lastUsedAt ? (user.lastUsedAt | date:'medium') : t('adminNever') }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="admin-block">
+        <h3 class="section-title">{{ t('adminUsage') }}</h3>
+        <p class="history-empty" *ngIf="!adminLoading() && !adminUsage().length">{{ t('adminNoUsage') }}</p>
+        <div class="admin-table-wrap" *ngIf="adminUsage().length">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('adminUsageTime') }}</th>
+                <th>{{ t('adminUsageUser') }}</th>
+                <th>{{ t('adminUsageCharacters') }}</th>
+                <th>{{ t('adminUsageVoice') }}</th>
+                <th>{{ t('adminUsageRate') }}</th>
+                <th>{{ t('adminUsageCost') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let usage of adminUsage()">
+                <td>{{ usage.createdAt | date:'medium' }}</td>
+                <td>{{ usage.name || usage.email || usage.userId }}</td>
+                <td>{{ usage.characterCount | number }}</td>
+                <td>{{ usage.voice }}</td>
+                <td>{{ usage.rate }}</td>
+                <td>{{ usage.estimatedCostUsd | currency:'USD':'symbol':'1.2-6' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>

@@ -1,0 +1,110 @@
+trigger: none
+
+variables:
+  buildConfiguration: Release
+  dotnetVersion: 8.0.x
+  nodeVersion: 20.x
+  backendProject: backend/TtsApi.csproj
+  frontendPath: frontend
+  frontendDist: frontend/dist/frontend/browser
+  azureSubscription: sc-tts-prod
+  backendAppName: tts-api-app
+  staticWebAppName: tts-web-app
+  resourceGroupName: rg-tts-app
+
+stages:
+- stage: Build
+  jobs:
+  - job: Build
+    pool:
+      vmImage: ubuntu-latest
+    steps:
+    - task: UseDotNet@2
+      inputs:
+        version: $(dotnetVersion)
+        includePreviewVersions: false
+
+    - script: dotnet restore $(backendProject)
+      displayName: Restore .NET
+
+    - script: dotnet build $(backendProject) -c $(buildConfiguration) --no-restore
+      displayName: Build .NET
+
+    - script: dotnet publish $(backendProject) -c $(buildConfiguration) -o $(Build.ArtifactStagingDirectory)/backend --no-build
+      displayName: Publish .NET
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: $(nodeVersion)
+
+    - script: npm ci
+      workingDirectory: $(frontendPath)
+      displayName: Install frontend dependencies
+
+    - script: npm run build
+      workingDirectory: $(frontendPath)
+      displayName: Build frontend
+
+    - task: PublishPipelineArtifact@1
+      inputs:
+        targetPath: $(Build.ArtifactStagingDirectory)/backend
+        artifact: backend
+
+    - task: PublishPipelineArtifact@1
+      inputs:
+        targetPath: $(frontendDist)
+        artifact: frontend
+
+- stage: Deploy
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - job: Deploy
+    pool:
+      vmImage: ubuntu-latest
+    steps:
+    - download: current
+      artifact: backend
+
+    - download: current
+      artifact: frontend
+
+    - task: AzureWebApp@1
+      inputs:
+        azureSubscription: $(azureSubscription)
+        appName: $(backendAppName)
+        package: $(Pipeline.Workspace)/backend
+
+    - task: AzureCLI@2
+      displayName: Resolve Static Web App deployment token
+      inputs:
+        azureSubscription: $(azureSubscription)
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+          TOKEN=$(az staticwebapp secrets list \
+            --name "$(staticWebAppName)" \
+            --resource-group "$(resourceGroupName)" \
+            --query properties.apiKey \
+            --output tsv)
+          if [ -z "$TOKEN" ]; then
+            echo "Static Web App deployment token is empty."
+            exit 1
+          fi
+          echo "##vso[task.setvariable variable=staticWebAppToken;issecret=true]$TOKEN"
+
+    - script: |
+        set -euo pipefail
+        rm -rf "$(System.DefaultWorkingDirectory)/swa-frontend"
+        mkdir -p "$(System.DefaultWorkingDirectory)/swa-frontend"
+        cp -R "$(Pipeline.Workspace)/frontend/." "$(System.DefaultWorkingDirectory)/swa-frontend/"
+      displayName: Prepare frontend artifact for Static Web App deploy
+
+    - task: AzureStaticWebApp@0
+      inputs:
+        azure_static_web_apps_api_token: $(staticWebAppToken)
+        app_location: swa-frontend
+        output_location: ''
+        skip_app_build: true
+        skip_api_build: true
